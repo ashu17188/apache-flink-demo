@@ -1,0 +1,198 @@
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '3.2.1'
+    id 'io.spring.dependency-management' version '1.1.4'
+    id 'com.diffplug.spotless' version '6.25.0'
+    id 'checkstyle'
+    id 'jacoco'
+}
+
+group = 'com.example'
+version = '1.0.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        url "https://repository.apache.org/content/repositories/snapshots/"
+    }
+}
+
+ext {
+    flinkVersion = '1.18.1'
+    opensearchVersion = '2.11.1'
+    springBootVersion = '3.2.1'
+    junitVersion = '5.10.1'
+}
+
+dependencies {
+    // Spring Boot Starters
+    implementation 'org.springframework.boot:spring-boot-starter'
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-configuration-processor'
+
+    // Flink Core Dependencies
+    implementation "org.apache.flink:flink-streaming-java:${flinkVersion}"
+    implementation "org.apache.flink:flink-clients:${flinkVersion}"
+    implementation "org.apache.flink:flink-runtime-web:${flinkVersion}"
+    // Remove problematic Flink Elasticsearch connector for now
+
+    // Flink Connectors
+    implementation "org.apache.flink:flink-json:${flinkVersion}"
+
+    // OpenSearch Client (use only OpenSearch client, not Elasticsearch)
+    implementation "org.opensearch.client:opensearch-rest-high-level-client:${opensearchVersion}"
+    implementation "org.opensearch.client:opensearch-java:${opensearchVersion}"
+
+    // JSON Processing (Spring Boot provides Jackson)
+    implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310'
+
+    // Micrometer for metrics
+    implementation 'io.micrometer:micrometer-registry-prometheus'
+
+    // Lombok
+    implementation 'org.projectlombok:lombok'
+    annotationProcessor 'org.projectlombok:lombok'
+    testImplementation 'org.projectlombok:lombok'
+    testAnnotationProcessor 'org.projectlombok:lombok'
+
+    // Development tools
+    developmentOnly 'org.springframework.boot:spring-boot-devtools'
+
+    // Testing
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation "org.apache.flink:flink-test-utils:${flinkVersion}"
+}
+
+// Spring Boot main class configuration
+bootJar {
+    archiveFileName = "${project.name}-${project.version}.jar"
+    mainClass = 'com.example.flink.FlinkOpenSearchApplication'
+}
+
+// Spotless configuration for code formatting
+spotless {
+    java {
+        googleJavaFormat('1.19.2').aosp().reflowLongStrings()
+        removeUnusedImports()
+        trimTrailingWhitespace()
+        endWithNewline()
+
+        // Custom rules
+        custom 'noWildcardImports', {
+            if (it.contains('import .*\\*;')) {
+                throw new AssertionError('Wildcard imports are not allowed')
+            }
+        }
+    }
+
+    format 'misc', {
+        target '*.gradle', '*.md', '.gitignore'
+        trimTrailingWhitespace()
+        indentWithSpaces(4)
+        endWithNewline()
+    }
+}
+
+// Checkstyle configuration
+checkstyle {
+    toolVersion = '10.12.5'
+    configFile = file("${rootDir}/config/checkstyle/checkstyle.xml")
+    maxWarnings = 0
+    maxErrors = 0
+}
+
+// JaCoCo test coverage
+jacoco {
+    toolVersion = "0.8.11"
+}
+
+jacocoTestReport {
+    dependsOn test
+    reports {
+        xml.required = true
+        html.required = true
+        csv.required = false
+    }
+
+    afterEvaluate {
+        classDirectories.setFrom(files(classDirectories.files.collect {
+            fileTree(dir: it, exclude: [
+                '**/config/**',
+                '**/dto/**',
+                '**/model/**'
+            ])
+        }))
+    }
+}
+
+test {
+    useJUnitPlatform()
+    testLogging {
+        events "passed", "skipped", "failed"
+        exceptionFormat "full"
+    }
+    finalizedBy jacocoTestReport
+}
+
+// Custom tasks
+task checkFormat {
+    dependsOn spotlessCheck, checkstyleMain, checkstyleTest
+    group = 'verification'
+    description = 'Runs all code quality checks'
+}
+
+task format {
+    dependsOn spotlessApply
+    group = 'formatting'
+    description = 'Applies code formatting'
+}
+
+// Ensure formatting is applied before compilation
+compileJava.dependsOn spotlessApply
+compileTestJava.dependsOn spotlessApply
+
+// Run checks before build
+check.dependsOn checkFormat
+
+// Additional configurations for Spring Boot
+configurations {
+    plainJar
+}
+
+jar {
+    archiveClassifier = 'plain'
+    enabled = true
+}
+
+// Task to create a fat JAR for standalone Flink deployment
+task flinkJar(type: Jar) {
+    group = 'build'
+    description = 'Creates a fat JAR for standalone Flink deployment'
+    archiveClassifier = 'flink'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    from sourceSets.main.output
+    from {
+        configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) }
+    }
+
+    manifest {
+        attributes(
+            'Main-Class': 'com.example.flink.FlinkJobRunner',
+            'Implementation-Title': project.name,
+            'Implementation-Version': project.version
+        )
+    }
+
+    exclude 'META-INF/*.RSA'
+    exclude 'META-INF/*.SF'
+    exclude 'META-INF/*.DSA'
+}
